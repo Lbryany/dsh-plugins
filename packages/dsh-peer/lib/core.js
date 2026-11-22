@@ -20,6 +20,12 @@ export function normalizeBase(raw, max = NAME_MAX) {
   return s || 'dsh';
 }
 
+// 宿主里用户起的会话标题能否直接当 peer 名字：小写、空白换 -，符合名字规则才算；否则只当标题显示
+export function handleOf(title) {
+  const s = String(title ?? '').trim().toLowerCase().replace(/\s+/g, '-');
+  return NAME_RE.test(s) ? s : null;
+}
+
 // dsh 的 sessionId 形如 session-<uuid>：去掉前缀，取 uuid 部分
 export const bareId = (id) => String(id ?? '').toLowerCase().replace(/^session-/, '');
 
@@ -129,17 +135,19 @@ export function createLocalCore({
     if (existing) {
       existing.lastActiveAt = now();
       if (info.status) existing.status = info.status;
-      if (info.title) existing.title = info.title;
+      if (info.title) setTitle(info.id, info.title, info.titleKind);
       if (info.cwd) existing.cwd = info.cwd;
       schedule();
       return { ...existing };
     }
+    // 名字跟随宿主：用户在 dsh 里改的会话标题优先；其次是以前 /peer-name 存下的名字、配置的固定名、缺省名
     let name; let nameSource;
-    const saved = registry.loadNames()[info.id];
-    if (typeof saved === 'string' && NAME_RE.test(saved)) { name = saved; nameSource = 'user'; }
+    const saved = registry.loadNames()[info.id], hosted = info.titleKind === 'user' ? handleOf(info.title) : null;
+    if (hosted) { name = hosted; nameSource = 'host'; }
+    else if (typeof saved === 'string' && NAME_RE.test(saved)) { name = saved; nameSource = 'user'; }
     else if (fixedName && !fixedUsed && NAME_RE.test(fixedName)) { name = fixedName; nameSource = 'config'; fixedUsed = true; }
     else { name = defaultName(info.cwd, info.id); nameSource = 'auto'; }
-    const entry = { id: info.id, name: uniquify(name, info.id), nameSource, cwd: info.cwd || null, ...(info.title ? { title: info.title } : {}), status: info.status || 'idle', since: now(), lastActiveAt: now() };
+    const entry = { id: info.id, name: uniquify(name, info.id), nameSource, cwd: info.cwd || null, ...(info.title ? { title: info.title } : {}), ...(hosted ? { hostHandle: hosted } : {}), status: info.status || 'idle', since: now(), lastActiveAt: now() };
     sessions.set(info.id, entry);
     schedule();
     return { ...entry };
@@ -155,18 +163,24 @@ export function createLocalCore({
     const p = pending.get(id); if (p) p.status = status;
     const s = sessions.get(id); if (s && s.status !== status) { s.status = status; s.lastActiveAt = now(); schedule(); }
   }
-  function setTitle(id, title) {
-    const p = pending.get(id); if (p && title) p.title = title;
-    const s = sessions.get(id); if (s && title && s.title !== title) { s.title = title; schedule(); }
+  // kind 是宿主标题的来源：user 表示用户亲手改名（之后不再自动生成），此时名字跟着改；自动标题只更新显示。
+  // 用户把标题改成不能当地址的文字时，名字退回 <目录>-<id>，不保留上一个标题派生的名字（与 Claude、pi 一致）。
+  function setTitle(id, title, kind) {
+    const p = pending.get(id); if (p && title) { p.title = title; p.titleKind = kind; }
+    const s = sessions.get(id); if (!s || !title) return;
+    if (s.title !== title) { s.title = title; schedule(); }
+    const handle = kind === 'user' ? handleOf(title) : null;
+    if (handle && s.hostHandle !== handle) { s.hostHandle = handle; if (s.name !== handle) rename(id, handle, 'host'); else s.nameSource = 'host'; }
+    else if (kind === 'user' && !handle && s.hostHandle) { delete s.hostHandle; rename(id, defaultName(s.cwd, id), 'auto'); }
   }
 
-  function rename(id, raw) {
+  function rename(id, raw, source = 'user') {
     const s = sessions.get(id);
     if (!s) return { ok: false, error: 'not-registered', text: '本会话没有登记为 peer（子 agent 会话不登记）。' };
     const want = String(raw ?? '').trim();
     if (!NAME_RE.test(want)) return { ok: false, error: 'bad-name', text: `名字不合法：${JSON.stringify(want)}。规则：小写字母或数字开头，只含小写字母、数字、-、_，最长 40 个字符。` };
     const name = uniquify(want, id);
-    s.name = name; s.nameSource = 'user';
+    s.name = name; s.nameSource = source;
     const names = registry.loadNames(); names[id] = name;
     try { registry.saveNames(names); } catch (error) { log(`[dsh-peer] 写 names.json 失败：${error.message}`); }
     flush(); // 改名立刻重写
@@ -195,13 +209,15 @@ export function createLocalCore({
   }
   const listText = (selfId, opts) => { const v = listView(selfId, opts); return formatList(v.entries, { hidden: v.hidden }); };
 
-  // 地址解析：名字精确 > sessionId 前缀（≥ 4 位，唯一；带不带 session- 前缀都认）；含 @ 的留给跨机器
+  // 地址解析：名字精确 > 完整标题（唯一）> sessionId 前缀（≥ 4 位，唯一；带不带 session- 前缀都认）；含 @ 的留给跨机器
   function resolve(to, all) {
     const addr = String(to ?? '').trim();
     if (addr.includes('@')) return { error: 'unsupported-address' };
     if (!addr) return { error: 'unknown-peer' };
     const byName = all.find((e) => e.name === addr);
     if (byName) return { target: byName };
+    const byTitle = all.filter((e) => e.title && e.title === addr);
+    if (byTitle.length) return byTitle.length === 1 ? { target: byTitle[0] } : { error: 'ambiguous-peer' };
     if (addr.length >= 4) {
       const want = bareId(addr);
       const hits = want.length >= 4 ? all.filter((e) => bareId(e.session).startsWith(want)) : [];

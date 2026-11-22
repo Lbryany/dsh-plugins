@@ -26,7 +26,7 @@ export function apply(ctx,config){
    ctx.sessionTitle.rename(b.session,'Peer 验收');
    await workspace.attachSession(b.id);
    await ctx.workspaceRegistry.pinSession(b.id);
-   const rename=ctx.tools.get('peer_rename');await rename.execute({name:'reviewer'},{agent:a});
+   ctx.sessionTitle.rename(a.session,'reviewer'); // 用户在宿主里改名，peer 名字跟随
    const send=ctx.tools.get('peer_send');
    const items=['检查结束，发现一处需要修复的边界情况。\n目标会话退出后，发送结果需要明确说明未投递。其余检查已完成。','只有一行的结果。','代码检查😀\n```js\nconst value = "中文😀";\n```','```js\nconst firstLineFence = true;\n```','长路径\n'+('/very-long-directory'.repeat(30)),'脚注检查\n参考说明[^1]\n\n[^1]: 脚注正文'];
    let results=[];for(const text of items)results.push(await send.execute({to:'bbbb',text},{agent:a}));
@@ -38,7 +38,7 @@ export function apply(ctx,config){
    const request=ctx.tools.get('peer_request');
    if(request){
     const c=(await ctx.agents.create({sessionId:'session-cccc-peer-fixture',meta:{cwd:config.cwd},seed:seed('seed-c','structured fixture')})).agent;
-    await rename.execute({name:'planner'},{agent:c});
+    ctx.sessionTitle.rename(c.session,'planner');
     structured=await request.execute({requests:[{to:'bbbb',text:'协议任务已交接。\n只保留新增检查事项。'}]},{agent:c,concludeTurn(){}});
    }
    const turn=config.history?251:1;

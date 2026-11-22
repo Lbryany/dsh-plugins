@@ -106,6 +106,8 @@ export function createMixedCore({ local, hub: hubConfig, dir, agents, makeMessag
     const list = remoteRows(all);
     const names = localNames(), exact = list.find(r => r.name === addr);
     if (exact) return { channel: 'hub', target: remoteEntry(exact, names) };
+    const titled = list.filter(r => r.title && r.title === addr);
+    if (titled.length) return titled.length === 1 ? { channel: 'hub', target: remoteEntry(titled[0], names) } : { error: 'ambiguous-peer' };
     const want = bareId(addr);
     const hits = want.length >= 4 ? list.filter(r => bareId(r.nativeSession).startsWith(want) || r.session === addr) : [];
     if (hits.length === 1) return { channel: 'hub', target: remoteEntry(hits[0], names) };
@@ -199,7 +201,11 @@ export function createMixedCore({ local, hub: hubConfig, dir, agents, makeMessag
     noteUserMessage(id) { const e = local.noteUserMessage(id); if (e) hub.register(hubInfo(e)); return e; },
     unregister(id) { local.unregister(id); hub.unregister(id); },
     setStatus(id, status) { local.setStatus(id, status); hub.setStatus(id, status); },
-    setTitle(id, title) { local.setTitle(id, title); hub.setTitle(id, title); },
+    // A user rename in the host changes the local name; the centre follows.
+    setTitle(id, title, kind) {
+      const before = local.get(id)?.name; local.setTitle(id, title, kind); hub.setTitle(id, title);
+      const after = local.get(id)?.name; if (after && after !== before) void hub.rename(id, after).catch(() => {});
+    },
     consume(id, source) { local.consume(id, source); hub.consume(id, source); },
     has: local.has, isPending: local.isPending, get: local.get,
     async list(selfId) { return (await merged(selfId)).entries; },

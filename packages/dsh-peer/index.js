@@ -48,7 +48,8 @@ export function apply(ctx, config = {}) {
   const dir = config.dir || resolvePeerDir();
   let titles = null; // sessionTitle 服务（可选）
   let durableSessions = null;
-  const titleOf = (agent) => { try { return (titles && titles.get(agent.session)?.title) || undefined; } catch { return undefined; } };
+  // 标题与来源：source.kind 为 user 表示用户亲手改名，peer 名字跟随它
+  const titleOf = (agent) => { try { const t = titles && titles.get(agent.session); return t?.title ? { title: t.title, kind: t.source?.kind } : undefined; } catch { return undefined; } };
 
   const core = createPeerCore({
     dir, pid,
@@ -77,7 +78,8 @@ export function apply(ctx, config = {}) {
   };
   const infoOf = (agent) => {
     const header = (agent.session && agent.session.header) || {};
-    return { id: agent.id, cwd: header.cwd || null, origin: header.origin, status: agent.status, title: titleOf(agent), hasUserMessage: hasUserMessage(agent.session) };
+    const t = titleOf(agent);
+    return { id: agent.id, cwd: header.cwd || null, origin: header.origin, status: agent.status, title: t?.title, titleKind: t?.kind, hasUserMessage: hasUserMessage(agent.session) };
   };
   // 调用方会话：子 agent 会话不登记，沿 parentSession 找到登记过的根会话，用它的身份发
   const callerOf = (agent) => {
@@ -102,13 +104,13 @@ export function apply(ctx, config = {}) {
   ctx.on('session/event', (session, event) => {
     // 空草稿的第一条用户消息：此刻才登记（固定名也在此刻分配）
     if (event && event.type === 'user/message') { const id = sessionIdOf(session); if (id && core.isPending(id)) core.noteUserMessage(id); if (id) core.consume(id, event.data?.source); }
-    if (event && event.type === 'session/title' && event.data && event.data.title) core.setTitle(sessionIdOf(session), event.data.title);
+    if (event && event.type === 'session/title' && event.data && event.data.title) core.setTitle(sessionIdOf(session), event.data.title, event.data.source?.kind);
   });
 
   // 标题服务可选：出现时补全已登记会话的标题
   ctx.inject(['sessionTitle'], (c) => {
     titles = c.sessionTitle;
-    try { for (const agent of ctx.agents.list()) { const t = titleOf(agent); if (t) core.setTitle(agent.id, t); } } catch { /* 忽略 */ }
+    try { for (const agent of ctx.agents.list()) { const t = titleOf(agent); if (t) core.setTitle(agent.id, t.title, t.kind); } } catch { /* 忽略 */ }
     c.effect(() => () => { titles = null; }, 'dsh-peer.titles');
   });
 
@@ -141,15 +143,6 @@ export function apply(ctx, config = {}) {
       const r = await core.send({ to: args.to, text: args.text, steer: args.steer === true, from: callerOf(exec && exec.agent) });
       return { ok: r.ok, text: r.text, ...(r.display ? { display: JSON.parse(JSON.stringify(r.display)) } : {}) };
     },
-  }));
-
-  ctx.tools.register(defineTool({
-    name: 'peer_rename',
-    description: '仅用户要求时改本会话 peer 名字。小写字母、数字、-、_，最多40字符。',
-    parameters: { name: { type: 'string', required: true } },
-    output: TEXT_OUTPUT,
-    isConcurrencySafe: () => true,
-    async execute(args, exec) { const r = await core.rename(callerOf(exec && exec.agent), args.name); return { ok: r.ok, text: r.text }; },
   }));
 
   for (const tool of requestTools(core, callerOf)) ctx.tools.register(tool);
@@ -185,16 +178,6 @@ export function apply(ctx, config = {}) {
         return mapMaybe(core.resume(callerOf(agent), address), r => ({ kind: r.ok ? 'success' : 'error', text: r.text }));
       },
     }), 'dsh-peer.cmd.peer-resume');
-    c.effect(() => c.commands.register({
-      name: 'peer-name',
-      description: '给本会话起 peer 名字，别的会话用它给你发消息',
-      input: { hint: '<名字>' },
-      handler: ({ agent, rawInput }) => {
-        const want = String(rawInput || '').trim();
-        if (!want) { const me = core.get(callerOf(agent)); return { kind: 'success', text: me ? `本会话的 peer 名字是 ${me.name}。` : '本会话没有登记为 peer。' }; }
-        return mapMaybe(core.rename(callerOf(agent), want), r => ({ kind: r.ok ? 'success' : 'error', text: r.text }));
-      },
-    }), 'dsh-peer.cmd.peer-name');
   });
 
   const onExit = () => { void core.stop(); };

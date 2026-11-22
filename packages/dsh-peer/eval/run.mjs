@@ -45,8 +45,9 @@ for(const c of spec.cases){if(stop)break;
      agents.set(sid,{id:sid,session:{header:{id:sid,cwd:temp},deriveMessages:()=>[{role:'user'}]},followup:m=>deliver(sid,m),steer:m=>deliver(sid,m)});
      messages[id]=[{role:'system',content:c[id]}];
     }
+    // 评测用的短名字 a/b/c 预先写进 names.json（peer_rename 工具已移除，名字不再由模型设置）
+    writeFileSync(join(temp,'names.json'),JSON.stringify(Object.fromEntries([...agents.keys()].map(sid=>[sid,sid.slice(8,9)]))));
     apply(ctx,{dir:join(temp,'run'),namesFile:join(temp,'names.json')});
-    for(const [sid,agent]of agents)await definitions.get('peer_rename').execute({name:sid.slice(8,9)},{agent});
     tools=[...definitions.values()].map(({name,description,parameters})=>({type:'function',function:{name,description,parameters}}));
     queue.push({id:'session-aaaa',text:c.initial?module.relayText({name:'b',session:'session-bbbb'},c.initial):'开始完成用户任务。'});
     conversation:while(queue.length){

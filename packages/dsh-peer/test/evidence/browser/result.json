@@ -1,7 +1,7 @@
 {
   "historyPaging": false,
-  "version": "0.4.0",
-  "integrity": "sha512-YsfxAuf4uw4n9r/4kjfrwHsnH03xWRUJzjZhyNhG6F/A5cchGz2uEnBvjmCPBSEoKJrhPnBtb0107kFnILIRew==",
+  "version": "0.5.0",
+  "integrity": "sha512-/rc3reAVR0RGe+lkHOwpnjz/WCV3TiuCDv1yqMu0NhsbMevjnZNGt5YC9zwcehabcuwU5wYNzMiGH7ohiiAPpg==",
   "checks": [
     "source/title/body",
     "send-result",
@@ -14,7 +14,7 @@
     "keyboard",
     "no-console-errors"
   ],
-  "runtime": "0.2.1-rc.5",
+  "runtime": "0.2.2-rc.1",
   "count": 7,
   "errors": [],
   "packedFiles": [

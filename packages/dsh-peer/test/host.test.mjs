@@ -16,7 +16,7 @@ test('G09/UI03 root identity, commands only, no recovery wakeup, output meta', a
     inject(keys,fn){if(keys[0]==='commands')fn({...ctx,commands:{register:c=>{commands.set(c.name,c);return()=>{};}}});}};
   t.after(()=>{disposers.forEach(d=>d());rmSync(dir,{recursive:true,force:true});});
   apply(ctx,{dir:join(dir,'run'),namesFile:join(dir,'names.json'),protection:{shortLimit:1,longLimit:1}});
-  assert.deepEqual([...tools.keys()],['peer_list','peer_send','peer_rename','peer_request','peer_reply','peer_wait']);
+  assert.deepEqual([...tools.keys()],['peer_list','peer_send','peer_request','peer_reply','peer_wait']);
   const send=tools.get('peer_send');
   const first=await send.execute({to:'bbbb',text:'result'},{agent:child});
   validateJsonSchemaValue(send.output.schema,first);

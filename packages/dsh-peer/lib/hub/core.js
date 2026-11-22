@@ -53,6 +53,7 @@ export function createHubCore({ hub, dir, agents, makeMessage, persistMessage = 
     if (!info?.id) return null;
     const old = sessions.get(info.id);
     const entry = { ...old, ...info, name: info.name || old?.name || defaultName(info.cwd, info.id), runtime: hub.runtime || 'dsh', status: info.status || old?.status || 'idle' };
+    if (old?.requested && entry.name !== old.name) entry.requested = entry.name; // the local core renamed it
     sessions.set(info.id, entry); changed(); return { ...entry };
   }
   async function sync() {
@@ -178,7 +179,12 @@ export function createHubCore({ hub, dir, agents, makeMessage, persistMessage = 
     get: sid => sessions.has(sid) ? { ...sessions.get(sid) } : undefined,
     has: sid => sessions.has(sid),
     list,
-    async rename(from, name) { const r = await call('rename', { from, name }); if (r.ok && sessions.has(from)) { const s = sessions.get(from); s.requested = name; s.hubName = r.name; } return r; },
+    // The request is recorded first: if the centre is unreachable now, the next sync still carries the new name.
+    async rename(from, name) {
+      const s = sessions.get(from); if (s) { s.name = name; s.requested = name; }
+      const r = await call('rename', { from, name }); if (r.ok && s) s.hubName = r.name;
+      return r;
+    },
     async protectionStatus(from) { const r = await call('protection', { from }); return r.ok ? r.directions : []; },
     request: args => call('request', args, true), reply: args => call('reply', args, true), waitFor: args => call('wait', args),
     send: args => call('send', args, true),
