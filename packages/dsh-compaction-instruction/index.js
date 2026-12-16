@@ -11,8 +11,15 @@ export const name = 'dsh-compaction-instruction';
 // are resolved by basic's own fiber.
 export const inject = ['llm'];
 
-/** Leading text of dsh-compaction-basic's (unexported) COMPACTION_INSTRUCTION. */
-export const DIRECTIVE_PREFIX = 'You are now acting as a compaction engine';
+/**
+ * Leading text of dsh-compaction-basic's (unexported) COMPACTION_INSTRUCTION, one per dsh line:
+ * dsh 0.2.x, then dsh 0.3 (which rewrote the directive). `DIRECTIVE_PREFIX` stays the 0.2 one for
+ * existing importers; matching goes through `DIRECTIVE_PREFIXES`.
+ */
+export const DIRECTIVE_PREFIXES = Object.freeze(['You are now acting as a compaction engine', 'You are performing a CONTEXT CHECKPOINT COMPACTION']);
+export const DIRECTIVE_PREFIX = DIRECTIVE_PREFIXES[0];
+/** Whether a text is basic's directive (any supported dsh). */
+export const isDirective = (text) => typeof text === 'string' && DIRECTIVE_PREFIXES.some((p) => text.startsWith(p));
 export const MODES = Object.freeze(['append', 'replace']);
 
 function lastText(message) {
@@ -36,7 +43,7 @@ export function rewriteOptions(options, { instruction, mode }, onMiss) {
   const messages = options.messages;
   const last = Array.isArray(messages) && messages.length > 0 ? messages[messages.length - 1] : undefined;
   const text = lastText(last);
-  if (typeof text !== 'string' || !text.startsWith(DIRECTIVE_PREFIX)) {
+  if (!isDirective(text)) {
     onMiss?.();
     return options;
   }

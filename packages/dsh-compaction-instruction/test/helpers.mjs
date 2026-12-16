@@ -3,7 +3,7 @@
 // tokenMeter / sessions / session / agent.
 import { Context } from '@deepseek-ai/cordis';
 import LlmRuntime, { LlmAdapter, createAssistantMessage, createMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
-import { Session } from '@deepseek-ai/dsh-session';
+import * as dshSession from '@deepseek-ai/dsh-session';
 import TokenMeter from '@deepseek-ai/dsh-token-meter';
 
 export const ISO = Context.isolate;
@@ -11,6 +11,8 @@ export const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 export const textOf = (m) => (m?.content ?? []).map((b) => b.text ?? '').join('');
 export const INSTRUCTION = 'Also add a final section "## Open Questions" that lists every unresolved question verbatim.';
 /** Config keys of dsh-compaction-basic, passed straight through by the wrapper. */
+/** dsh 0.3's agent/pre-step carries the step's model selection; the fakes' route (no switch). dsh 0.2 ignores it. */
+export const SAME_ROUTE = Object.freeze({ provider: 'fake', model: 'm1' });
 export const BASIC = Object.freeze({ thresholdRatio: 0.01, headroomTokens: 1000, retainTokens: 100 });
 
 export async function waitFor(predicate, label, ms = 2000) {
@@ -111,11 +113,45 @@ export const realMeter = {
 };
 
 /**
- * A real, detached dsh-session Session (the installed dsh's), with helpers that append real
+ * A real in-memory session of the installed dsh, built the way that dsh builds one.
+ * - dsh 0.2.x: `Session.create(id)` from dsh-session.
+ * - dsh 0.3 (0.2.3-alpha.3 on, upgrade guide session-construction-data): `Session.create` is gone; data comes
+ *   first and the Store constructs the session. Mount a minimal in-memory `sessionData` provider (the persisted
+ *   one without the disk) and the real SessionStore (it registers the kernel state such as toolHistory on the
+ *   data), then prepare → flush → enter → announce.
+ */
+let factory;
+async function sessionFactory() {
+  if (factory) return factory;
+  if (dshSession.Session && typeof dshSession.Session.create === 'function') return (factory = async (id) => dshSession.Session.create(id));
+  const [store, data] = await Promise.all([import('@deepseek-ai/dsh-session-store'), import('@deepseek-ai/dsh-session-data')]);
+  class MemorySessionData extends data.SessionDataService {
+    async createData(header, options) {
+      return new data.ArraySessionData(dshSession.checkSessionLog(header.id, header, options.seed, options.inheritedEventCount, 'snapshot'), this);
+    }
+  }
+  // One store per session: tests reuse ids across rounds (s2-A, ...), and a store refuses a second session with the same id
+  return (factory = async (id) => {
+    const ctx = new Context();
+    ctx.plugin(MemorySessionData);
+    ctx.plugin(store.default);
+    await waitFor(() => ctx.get('sessionData') && ctx.get('sessions'), 'in-memory session store');
+    const sessions = ctx.get('sessions');
+    const d = await ctx.get('sessionData').create(id, { cwd: '/w' });
+    const s = sessions.prepare(d, { mode: 'create' });
+    await d.flush();
+    sessions.enter(s);
+    sessions.announce(s);
+    return s;
+  });
+}
+
+/**
+ * A real, detached session of the installed dsh, with helpers that append real
  * message events. Each helper returns the appended event's seq.
  */
-export function realLog(id = 'real') {
-  const session = Session.create(id);
+export async function realLog(id = 'real') {
+  const session = await (await sessionFactory())(id);
   const text = (t) => [{ type: 'text', text: t }];
   return {
     session,
@@ -146,6 +182,8 @@ export function createApp(t, root = new Context(), { meter = tokenMeter } = {}) 
   root.plugin({ name: 'fakes', apply(ctx) {
     ctx.provide('tokenMeter', meter);
     ctx.provide('sessions', { flush: async (s) => { app.flushed.push(s.id); } });
+    // dsh 0.3's basic engine also injects sessionProjections (it registers its own state on it); 0.2 ignores the extra service
+    ctx.provide('sessionProjections', { register: async () => ({ stateOf: () => undefined }) });
   } });
   root.plugin({ name: 'outer-llm-middleware', inject: ['llm'], apply(ctx) {
     ctx.on('llm/stream', (options, next) => { app.outerSeen.push(options); return next(); });

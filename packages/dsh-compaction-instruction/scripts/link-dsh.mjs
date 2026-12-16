@@ -7,6 +7,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const PKGS = ['cordis', 'dsh-agent', 'dsh-compaction-basic', 'dsh-llm', 'dsh-scope', 'dsh-session', 'dsh-token-meter'];
+// dsh 0.3 起会话由 Store 构造（Session.create 删了），测试要真的 SessionStore 与 sessionData 基类；0.2 没有这两个包，有就链
+export const OPTIONAL_PKGS = ['dsh-session-store', 'dsh-session-data'];
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 // dsh 的包要么嵌在它自己的 node_modules 里（npm i -g），要么与它平级（npm i --prefix 的扁平安装）
@@ -44,5 +46,14 @@ for (const pkg of PKGS) {
   try { if (lstatSync(link)) unlinkSync(link); } catch { /* 不存在 */ }
   symlinkSync(from, link, 'dir');
 }
+const linked = [...PKGS];
+for (const pkg of OPTIONAL_PKGS) {
+  const from = join(scope, pkg);
+  const link = join(target, pkg);
+  try { if (lstatSync(link)) unlinkSync(link); } catch { /* 不存在 */ }
+  if (!existsSync(from)) continue;
+  symlinkSync(from, link, 'dir');
+  linked.push(pkg);
+}
 const version = JSON.parse(readFileSync(join(install, 'package.json'), 'utf8')).version;
-console.log(`linked ${PKGS.join(', ')} -> ${scope} (dsh ${version})`);
+console.log(`linked ${linked.join(', ')} -> ${scope} (dsh ${version})`);

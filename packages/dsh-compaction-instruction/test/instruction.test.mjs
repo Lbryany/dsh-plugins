@@ -5,7 +5,7 @@ import { agentEvents } from '@deepseek-ai/dsh-agent';
 import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic';
 import LlmRuntime from '@deepseek-ai/dsh-llm';
 import * as Wrapper from '../index.js';
-import { BASIC, INSTRUCTION, createApp, makeAgent, makeSession, mountGroup, summarizeInput, textOf, tick, waitFor } from './helpers.mjs';
+import { BASIC, INSTRUCTION, SAME_ROUTE, createApp, makeAgent, makeSession, mountGroup, summarizeInput, textOf, tick, waitFor } from './helpers.mjs';
 
 const { DIRECTIVE_PREFIX } = Wrapper;
 const drain = async (iterable) => { for await (const _ of iterable); };
@@ -62,7 +62,7 @@ test('C1 automatic compaction (basic calls from its own isolated context): a roo
   await wrapped.ready();
   app.reset();
   const agent = makeAgent(makeSession('auto', { openTurn: true }));
-  await agentEvents(app.root, agent).waterfall('agent/pre-step', { signal: new AbortController().signal, messages: [], step: 1 }, () => 'inner');
+  await agentEvents(app.root, agent).waterfall('agent/pre-step', { signal: new AbortController().signal, messages: [], step: 1, modelSelection: SAME_ROUTE }, () => 'inner');
   assert.equal(app.adapterCalls.length, 1);
   assert.equal(app.adapterCalls[0].purpose, 'compaction');
   assert.equal(app.outerSeen.length, 1, 'outer llm/stream listener fired for the automatic compaction call');
@@ -187,7 +187,7 @@ test('C7 config update takes effect, and dispose leaves no compaction impl, no p
   await updateTo({ ...BASIC, instruction: 'THIRD', mode: 'replace' });
   assert.equal(await lastDirective(), 'THIRD', 'mode change applied');
   await updateTo({ ...BASIC, instruction: '' });
-  assert.ok((await lastDirective()).startsWith(DIRECTIVE_PREFIX), 'empty instruction restores basic');
+  assert.ok(Wrapper.isDirective(await lastDirective()), 'empty instruction restores basic');
   assert.ok(engine.ctx.llm instanceof LlmRuntime);
   await updateTo({ ...BASIC, instruction: 'FOURTH', mode: 'replace' });
   assert.equal(await lastDirective(), 'FOURTH');

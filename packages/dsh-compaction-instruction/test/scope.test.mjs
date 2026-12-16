@@ -7,7 +7,7 @@ import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic';
 import LlmRuntime from '@deepseek-ai/dsh-llm';
 import { bindScopeParent, createScope, scopeOf } from '@deepseek-ai/dsh-scope';
 import * as Wrapper from '../index.js';
-import { BASIC, INSTRUCTION, createApp, makeAgent, makeSession, mountGroup, summarizeInput, textOf } from './helpers.mjs';
+import { BASIC, INSTRUCTION, SAME_ROUTE, createApp, makeAgent, makeSession, mountGroup, summarizeInput, textOf } from './helpers.mjs';
 
 test('C6 sibling groups: basic in another compaction group still sends the original directive', async (t) => {
   const app = createApp(t);
@@ -22,7 +22,7 @@ test('C6 sibling groups: basic in another compaction group still sends the origi
   await plain.sibling.compaction.summarize(summarizeInput(agentB.session), agentB);
   const [callW, callB] = app.adapterCalls;
   assert.ok(textOf(callW.messages.at(-1)).endsWith(INSTRUCTION));
-  assert.ok(textOf(callB.messages.at(-1)).startsWith(Wrapper.DIRECTIVE_PREFIX));
+  assert.ok(Wrapper.isDirective(textOf(callB.messages.at(-1))));
   assert.ok(!textOf(callB.messages.at(-1)).includes(INSTRUCTION));
   // the group's own siblings still see the real llm; only basic sees the proxy
   assert.ok(wrapped.sibling.llm instanceof LlmRuntime);
@@ -44,7 +44,7 @@ test('C6 preset scopes: automatic compaction is rewritten only for agents of the
     app.reset();
     const agent = makeAgent(makeSession(`auto-${key.scope}`, { openTurn: true }));
     bindScopeParent(agent, key);
-    await agentEvents(app.root, agent).waterfall('agent/pre-step', { signal: new AbortController().signal, messages: [], step: 1 }, () => 'inner');
+    await agentEvents(app.root, agent).waterfall('agent/pre-step', { signal: new AbortController().signal, messages: [], step: 1, modelSelection: SAME_ROUTE }, () => 'inner');
     assert.equal(app.adapterCalls.length, 1, `${key.scope}: one compaction call`);
     assert.equal(app.adapterCalls[0].purpose, 'compaction');
     assert.equal(textOf(app.adapterCalls[0].messages.at(-1)).endsWith(INSTRUCTION), expectRewritten, `${key.scope}: rewritten=${expectRewritten}`);
