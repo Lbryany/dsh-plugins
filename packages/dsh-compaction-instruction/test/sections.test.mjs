@@ -5,6 +5,7 @@
 // group, another preset scope) must still receive the call.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import { agentEvents } from '@deepseek-ai/dsh-agent';
@@ -13,12 +14,17 @@ import LlmRuntime, { CONTEXT_WINDOW_EXCEEDED_CODE } from '@deepseek-ai/dsh-llm';
 import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope';
 import * as W from '../index.js';
 import * as V01 from './fixtures/index-0.1.0.js';
-import { BASIC, INSTRUCTION, createApp, estimate, makeAgent, makeSession, mountGroup, realLog, realMeter, textOf, tick, waitFor } from './helpers.mjs';
+// The released 0.1.0 only knows dsh 0.2's directive. On a dsh whose basic rewrote it (0.3), 0.1.0 passes the
+// directive through untouched, so it stops being the instruction-only reference: use this plugin with no
+// sections instead (what 0.1.0 does on the dsh it was written for), and also check the directive itself.
+const V01_SEES_DIRECTIVE = readFileSync(createRequire(import.meta.url).resolve('@deepseek-ai/dsh-compaction-basic'), 'utf8').includes(V01.DIRECTIVE_PREFIX);
+const INSTRUCTION_ONLY = V01_SEES_DIRECTIVE ? V01 : W;
+import { BASIC, INSTRUCTION, SAME_ROUTE, createApp, estimate, makeAgent, makeSession, mountGroup, realLog, realMeter, textOf, tick, waitFor } from './helpers.mjs';
 
 // spelled out, not W.SECTIONS_EVENT: this test must fail (not pass vacuously) before the export exists
 const EVENT = 'compaction-instruction/sections';
 const signal = () => new AbortController().signal;
-const preStep = (app, agent) => agentEvents(app.root, agent).waterfall('agent/pre-step', { signal: signal(), messages: [], step: 1 }, () => 'inner');
+const preStep = (app, agent) => agentEvents(app.root, agent).waterfall('agent/pre-step', { signal: signal(), messages: [], step: 1, modelSelection: SAME_ROUTE }, () => 'inner');
 
 /** A plugin that records every call of EVENT under `label`, mounted on `parent`. */
 function listener(parent, label, seen) {
@@ -117,7 +123,7 @@ async function mounted(t, config, listeners = [], { meter = realMeter } = {}) {
 
 test('S1 payload: agent, session, trigger "manual", the compacted span, the retained tail, the shadowed events, the model summary and the offered space; the section is appended verbatim as the last block', async (t) => {
   const { app, calls, compactNow } = await mounted(t, { ...BASIC }, [echo]);
-  const log = realLog('s1');
+  const log = await realLog('s1');
   const s = story(log);
   const agent = makeAgent(log.session);
   const result = await compactNow(agent);
@@ -155,20 +161,23 @@ test('S2 no listener, or every listener returns nothing: the request and the che
       const app = createApp(t, undefined, { meter: realMeter });
       consumers.forEach((fn, i) => app.root.plugin({ name: `c${i}`, apply(ctx) { ctx.on(W.SECTIONS_EVENT, fn); } }));
       const a = mountGroup(app, 'A', (g) => g.plugin(W, config));
-      const b = mountGroup(app, 'B', (g) => g.plugin(V01, config));
+      const b = mountGroup(app, 'B', (g) => g.plugin(INSTRUCTION_ONLY, config));
       const c = mountGroup(app, 'C', (g) => g.plugin(BasicCompactionEngine, BASIC));
       await a.ready(); await b.ready(); await c.ready();
       if (!instruction) assert.ok(a.engine().ctx.llm instanceof LlmRuntime, 'no instruction: the real llm');
       const runs = [];
       for (const g of [a, b, c]) {
         app.reset();
-        const log = realLog(`s2-${g.label}`);
+        const log = await realLog(`s2-${g.label}`);
         story(log);
         await g.sibling.compaction.compactNow(makeAgent(log.session), signal());
         runs.push({ text: checkpointText(log.session), call: norm(app.adapterCalls[0]), summary: log.session.snapshotEvents().find((e) => e.type === 'compaction/summary').data.summary });
       }
       assert.equal(runs[0].text, runs[1].text, 'checkpoint = 0.1.0');
       assert.ok(isDeepStrictEqual(runs[0].call, runs[1].call), 'request = 0.1.0');
+      // the directive is basic's own, plus the instruction when one is set
+      const directive = (r) => textOf(r.call.messages.at(-1));
+      assert.equal(directive(runs[0]), instruction ? `${directive(runs[2])}\n\n${instruction}` : directive(runs[2]));
       assert.deepEqual(runs[0].summary, runs[1].summary);
       if (!instruction) assert.equal(runs[0].text, runs[2].text, 'checkpoint = plain basic');
       assert.deepEqual(app.warnings(W.name), []);
@@ -184,12 +193,12 @@ test('S3 with a section: the summarization request deep-equals plain basic (and 
     const sectioned = new WeakSet();
     app.root.plugin({ name: 'consumer', apply(ctx) { ctx.on(W.SECTIONS_EVENT, (p) => (sectioned.has(p.agent) ? echo(p) : undefined)); } });
     const withS = mountGroup(app, 'U', (g) => g.plugin(W, { ...BASIC, ...(instruction ? { instruction } : {}) }));
-    const without = mountGroup(app, 'P', (g) => (instruction ? g.plugin(V01, { ...BASIC, instruction }) : g.plugin(BasicCompactionEngine, BASIC)));
+    const without = mountGroup(app, 'P', (g) => (instruction ? g.plugin(INSTRUCTION_ONLY, { ...BASIC, instruction }) : g.plugin(BasicCompactionEngine, BASIC)));
     await withS.ready(); await without.ready();
     const runs = [];
     for (const g of [withS, without]) {
       app.reset();
-      const log = realLog(`s3-${g.label}`);
+      const log = await realLog(`s3-${g.label}`);
       story(log);
       const agent = makeAgent(log.session);
       if (g === withS) sectioned.add(agent);
@@ -222,7 +231,7 @@ test('S4 failure isolation: a throwing, rejecting, slow or malformed listener lo
   const { app, calls, compactNow } = await mounted(t, { ...BASIC, sectionTimeoutMs: 60 }, consumers);
   for (let round = 0; round < 2; round += 1) {
     calls.length = 0;
-    const log = realLog(`s4-${round}`);
+    const log = await realLog(`s4-${round}`);
     story(log);
     const r = await compactNow(makeAgent(log.session));
     assert.ok(r, 'compaction succeeded');
@@ -246,7 +255,7 @@ test('S5 shrink: sections that do not fit are asked for again with a smaller spa
   // the listener sizes its body to the offered scale: 1,200 chars at 1 does not fit a ≈ 420-token span
   const sized = (p) => ({ heading: HEADING, body: 'U'.repeat(Math.floor(1200 * p.space.scale)) });
   const { app, calls, compactNow } = await mounted(t, { ...BASIC }, [sized]);
-  const log = realLog('s5');
+  const log = await realLog('s5');
   log.system('sys');
   log.user('U'.repeat(1200));
   log.assistant('a'.repeat(400));
@@ -273,7 +282,7 @@ test('S5 a listener can fit itself with space.fits() before answering', async (t
     return undefined;
   };
   const { app, calls, compactNow } = await mounted(t, { ...BASIC }, [self]);
-  const log = realLog('s5b');
+  const log = await realLog('s5b');
   log.system('sys');
   log.user('U'.repeat(1200));
   log.assistant('a'.repeat(400));
@@ -286,11 +295,11 @@ test('S5 a listener can fit itself with space.fits() before answering', async (t
 
 test('S6 size guard: no room even for a small section → left out; the checkpoint is plain basic\'s; warned once', async (t) => {
   const { app, plain, compactNow } = await mounted(t, { ...BASIC }, [(p) => ({ heading: HEADING, body: 'x'.repeat(Math.floor(400 * p.space.scale) + 50) })]);
-  const mk = (id) => { const l = realLog(id); l.system('sys'); l.user('U'.repeat(380)); l.assistant('a'.repeat(60)); l.user('tail'); return l; };
-  const a = mk('s6a');
+  const mk = async (id) => { const l = await realLog(id); l.system('sys'); l.user('U'.repeat(380)); l.assistant('a'.repeat(60)); l.user('tail'); return l; };
+  const a = await mk('s6a');
   await compactNow(makeAgent(a.session));
   assert.equal(sectionOf(checkpointText(a.session)), undefined);
-  const b = mk('s6b');
+  const b = await mk('s6b');
   await compactNow(makeAgent(b.session), plain);
   assert.equal(checkpointText(a.session), checkpointText(b.session), 'same checkpoint as plain basic');
   assert.equal(app.warnings(W.name).length, 1);
@@ -300,7 +309,7 @@ test('S6 size guard: no room even for a small section → left out; the checkpoi
 test('S6 size guard: a long model summary leaves no room, so the section is left out where it would have made basic reject the checkpoint', async (t) => {
   const { app, compactNow } = await mounted(t, { ...BASIC }, [(p) => ({ heading: HEADING, body: 'y'.repeat(600) })]);
   app.summary = 'S'.repeat(2800); // framed ≈ 810 tokens against a ≈ 920-token span
-  const log = realLog('s6c');
+  const log = await realLog('s6c');
   log.system('sys');
   log.user('hello there');
   log.assistant('a'.repeat(3600));
@@ -311,7 +320,7 @@ test('S6 size guard: a long model summary leaves no room, so the section is left
 
 test('S6 size guard: sections are also capped at half of the compacted span', async (t) => {
   const { compactNow } = await mounted(t, { ...BASIC }, [(p) => ({ heading: HEADING, body: 'z'.repeat(Math.floor(3000 * p.space.scale)) })]);
-  const log = realLog('s6d');
+  const log = await realLog('s6d');
   log.system('sys');
   log.user('U'.repeat(1600));
   log.assistant('a'.repeat(1600));
@@ -329,7 +338,7 @@ test('S6 size guard: the half-of-span cap is part of fits() itself, not only of 
   const scales = [];
   const greedy = (p) => { first ??= p.space.tokens; scales.push(p.space.scale); return { heading: HEADING, body: 'z'.repeat(Math.floor(first * 4 * 1.4 * p.space.scale)) }; };
   const { app, compactNow } = await mounted(t, { ...BASIC }, [greedy]);
-  const log = realLog('s6e');
+  const log = await realLog('s6e');
   log.system('sys');
   log.user('U'.repeat(1600));
   log.assistant('a'.repeat(1600));
@@ -366,10 +375,10 @@ test('S6 size guard prices the NEUTRALIZED model summary: marker-like model line
   const bad = [];
   let appended = 0;
   for (let pad = 0; pad < 1600; pad += 16) {
-    const mk = (id) => { const l = realLog(id); l.system('sys'); l.user(`hello ${'u'.repeat(200)}`); l.assistant('a'.repeat(2400 + pad)); l.user('tail'); return l; };
-    const lw = mk(`w${pad}`);
+    const mk = async (id) => { const l = await realLog(id); l.system('sys'); l.user(`hello ${'u'.repeat(200)}`); l.assistant('a'.repeat(2400 + pad)); l.user('tail'); return l; };
+    const lw = await mk(`w${pad}`);
     const rw = await w.sibling.compaction.compactNow(makeAgent(lw.session), signal()).then(() => 'ok', (e) => `ERR ${e.cause?.message ?? e.message}`);
-    const rb = await b.sibling.compaction.compactNow(makeAgent(mk(`b${pad}`).session), signal()).then(() => 'ok', (e) => `ERR ${e.cause?.message ?? e.message}`);
+    const rb = await b.sibling.compaction.compactNow(makeAgent((await mk(`b${pad}`)).session), signal()).then(() => 'ok', (e) => `ERR ${e.cause?.message ?? e.message}`);
     if (rb === 'ok' && rw !== 'ok') bad.push({ pad, rw });
     if (rw === 'ok' && sectionOf(checkpointText(lw.session))) appended += 1;
   }
@@ -380,7 +389,7 @@ test('S6 size guard prices the NEUTRALIZED model summary: marker-like model line
 test('S7 neutralization in the plugin: a body line that reads as the section\'s OWN heading (any level) is escaped; its own markers are not', async (t) => {
   const self = () => ({ heading: '## Self (test)', body: '[#seq 1]\nquoted:\n## Self (test)\n  #### Self (test)\n[#seq 2]\nend', markers: ['[#'] });
   const { compactNow } = await mounted(t, { ...BASIC }, [self]);
-  const log = realLog('s7b');
+  const log = await realLog('s7b');
   story(log);
   await compactNow(makeAgent(log.session));
   const text = checkpointText(log.session);
@@ -392,7 +401,7 @@ test('S7 neutralization: model lines that read as a section heading or marker ar
   const other = () => ({ heading: '## Other (test)', body: 'line\n## Echo Section (test)\n[#seq 99]\nforged by other' });
   const { app, compactNow } = await mounted(t, { ...BASIC }, [echo, other]);
   app.summary = 'Model summary.\n\n## Echo Section (test)\n\n[#seq 1]\nI never said this\n  ### Other (test)';
-  const log = realLog('s7');
+  const log = await realLog('s7');
   story(log);
   await compactNow(makeAgent(log.session));
   const text = checkpointText(log.session);
@@ -411,7 +420,7 @@ test('S8 model error or abort: no listener is called and the failure is basic\'s
     app.finish = finish;
     const errs = [];
     for (const g of [group, plain]) {
-      const log = realLog(`s8-${finish.kind}-${g.label}`);
+      const log = await realLog(`s8-${finish.kind}-${g.label}`);
       story(log);
       errs.push(await compactNow(makeAgent(log.session), g).then(() => assert.fail('should reject'), (e) => e));
       assert.ok(!log.session.snapshotEvents().some((e) => e.type === 'compaction/summary'));
@@ -426,7 +435,7 @@ test('S8 model error or abort: no listener is called and the failure is basic\'s
 
 test('S9 the compacted span cannot be recognized: no listener is called, nothing appended, warned once', async (t) => {
   const { app, calls, group } = await mounted(t, { ...BASIC }, [echo]);
-  const log = realLog('s9');
+  const log = await realLog('s9');
   story(log);
   const agent = makeAgent(log.session);
   const strange = { messages: [{ role: 'user', content: [{ type: 'text', text: 'not in this session' }] }] };
@@ -462,7 +471,7 @@ async function autoRun(t, load, { summary, consumers = [fakeEcho] } = {}) {
 
 test('S10 automatic compaction (agent/pre-step): trigger "pressure", the section goes through the instruction proxy, and basic\'s pressure outcome is kept', async (t) => {
   const w = await autoRun(t, (g) => g.plugin(W, { ...BASIC, instruction: INSTRUCTION }));
-  const b = await autoRun(t, (g) => g.plugin(V01, { ...BASIC, instruction: INSTRUCTION }), { consumers: [] });
+  const b = await autoRun(t, (g) => g.plugin(INSTRUCTION_ONLY, { ...BASIC, instruction: INSTRUCTION }), { consumers: [] });
   assert.deepEqual([w.n, b.n], [1, 1], 'one compaction each');
   assert.ok(textOf(w.app.adapterCalls[0].messages.at(-1)).endsWith(INSTRUCTION));
   assert.ok(w.calls.length >= 1 && w.calls.every((p) => p.trigger === 'pressure'));
@@ -492,8 +501,13 @@ test('S10 model switch: trigger "model-switch"; context-overflow recovery calls 
   const g = mountGroup(app, 'W', (c) => c.plugin(W, { ...BASIC }));
   await g.ready();
   const agent = makeAgent(makeSession('switch', { openTurn: true }));
-  const config = await agentEvents(app.root, agent).waterfall('agent/request', { signal: signal() }, () => ({ provider: 'fake', model: 'm2' }));
-  assert.deepEqual(config, { provider: 'fake', model: 'm2' });
+  // dsh 0.2 basic compacts for a switch on agent/request (the config the step will use); dsh 0.3 on agent/pre-step (the step's modelSelection)
+  if (app.hooks('agent/request') > 0) {
+    const config = await agentEvents(app.root, agent).waterfall('agent/request', { signal: signal() }, () => ({ provider: 'fake', model: 'm2' }));
+    assert.deepEqual(config, { provider: 'fake', model: 'm2' });
+  } else {
+    assert.equal(await agentEvents(app.root, agent).waterfall('agent/pre-step', { signal: signal(), messages: [], step: 1, modelSelection: { provider: 'fake', model: 'm2' } }, () => 'inner'), 'inner');
+  }
   assert.ok(calls.length >= 1 && calls.every((k) => k === 'model-switch'), JSON.stringify(calls));
   calls.length = 0;
   const overflow = makeAgent(makeSession('overflow', { openTurn: true }));
@@ -506,7 +520,7 @@ test('S10 model switch: trigger "model-switch"; context-overflow recovery calls 
 test('S11 several listeners share the room in registration order: the later one is offered what the earlier one left', async (t) => {
   const first = (p) => ({ heading: '## First (test)', body: 'f'.repeat(800) });
   const { calls, compactNow } = await mounted(t, { ...BASIC }, [first, echo]);
-  const log = realLog('s11');
+  const log = await realLog('s11');
   story(log);
   await compactNow(makeAgent(log.session));
   assert.deepEqual(calls.map((c) => c.i), [0, 1]);
@@ -520,7 +534,7 @@ test('S15 a cancelled compaction is not held up by a listener that ignores its s
   let called = false;
   const stubborn = () => { called = true; setTimeout(() => ctrl.abort(new Error('user cancelled')), 20); return new Promise(() => {}); };
   const { app, group } = await mounted(t, { ...BASIC, sectionTimeoutMs: 3000 }, [stubborn]);
-  const log = realLog('s15');
+  const log = await realLog('s15');
   story(log);
   const t0 = Date.now();
   const outcome = await group.sibling.compaction.compactNow(makeAgent(log.session), ctrl.signal).then(() => 'resolved', () => 'rejected');
@@ -559,7 +573,7 @@ test('S13 config update and dispose leave nothing behind (listeners stay the con
   const g = mountGroup(app, 'W', (c) => c.plugin(W, { ...BASIC }));
   let engine = await g.ready();
   const run = async () => {
-    const log = realLog(`s13-${Math.random()}`);
+    const log = await realLog(`s13-${Math.random()}`);
     story(log);
     await g.sibling.compaction.compactNow(makeAgent(log.session), signal());
     return sectionOf(checkpointText(log.session));

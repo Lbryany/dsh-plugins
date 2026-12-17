@@ -7,7 +7,7 @@ Since 0.2 it is also an extension point: at compaction time it hands the span be
 
 The plugin is generic: it knows nothing about any product, preset or project, and it depends only on dsh's own packages. It applies only where you mount it. Put it in place of `dsh-compaction-basic` in one preset's compaction group, and only agents of that preset get the changed directive. Every other preset keeps the original.
 
-Requires **dsh 0.2.2-rc.1 or newer, below 0.3** (`engines.dsh`: `>=0.2.2-rc.1 <0.3.0-0`). Tested against 0.2.2-rc.1 and 0.2.2-rc.5.
+Requires **dsh 0.2.2-rc.1 or newer, below 0.4** (`engines.dsh`: `>=0.2.2-rc.1 <0.4.0-0`). Tested against 0.2.2-rc.1, 0.2.2-rc.5 and 0.3.0-rc.3.
 
 ## Configuration
 
@@ -18,7 +18,7 @@ Requires **dsh 0.2.2-rc.1 or newer, below 0.3** (`engines.dsh`: `>=0.2.2-rc.1 <0
 | `sectionTimeoutMs` | `5000` | Wall-clock budget per [section](#sections) listener in one compaction, across all of its calls. A listener that runs over it loses its section for that checkpoint. |
 | any other key | | Passed unchanged to `dsh-compaction-basic` (`thresholdRatio`, `retainTokens`, `summarizationModel`, `auto`, …). `instruction`, `mode` and `sectionTimeoutMs` are removed first, because basic rejects unknown keys; any other unknown key fails the mount with basic's own error, which names the key. |
 
-`append` keeps basic's output structure (its Markdown sections and rules) and adds your rule on top, so it is usually what you want. With `replace` you own the whole directive, including the output format and the "only output the checkpoint" rule. Basic still wraps the result in its checkpoint framing, and still applies its size check and retries.
+`append` keeps basic's output structure (its Markdown sections and rules) and adds your rule on top, so it is usually what you want. Note that dsh 0.3 rewrote basic's directive: it no longer prescribes fixed Markdown sections ("## Current Work" and so on), so an appended rule that names one of 0.2's sections may not find it on 0.3. With `replace` you own the whole directive, including the output format and the "only output the checkpoint" rule. Basic still wraps the result in its checkpoint framing, and still applies its size check and retries.
 
 ## Install
 
@@ -124,7 +124,7 @@ The instruction rewrite works like this. The plugin injects `llm`. It isolates `
 - Every other call passes through as the identical options object. Other `llm` members, such as `resolveModelInfo`, are forwarded to the real service at call time.
 - The proxy is a plain object that exposes no symbol keys. Cordis therefore hands it to basic as-is, and the real `llm` is always resolved through this plugin's own context. Outer non-global `llm/stream` listeners (for example `dsh-session-checkpoint-policy`, which flushes the session before the compaction call) still see the call, with the rewritten message. If the proxy were rebound by cordis, those listeners would be skipped silently; global listeners would not be affected.
 
-If a `purpose: 'compaction'` call does not end with the expected directive (for example, a dsh upgrade reworded it), the call is forwarded unchanged, and the plugin logs one warning per mount. The test suite includes a tripwire that runs the **installed** `dsh-compaction-basic` and checks that its directive still starts with that text.
+The plugin recognizes basic's directive by its opening text: one per dsh line (`DIRECTIVE_PREFIXES`: 0.2's "You are now acting as a compaction engine", 0.3's "You are performing a CONTEXT CHECKPOINT COMPACTION"). If a `purpose: 'compaction'` call does not end with one of them (for example, a dsh upgrade reworded it again), the call is forwarded unchanged, and the plugin logs one warning per mount. The test suite includes a tripwire that runs the **installed** `dsh-compaction-basic` and checks that its directive still starts with that text.
 
 ## Development
 

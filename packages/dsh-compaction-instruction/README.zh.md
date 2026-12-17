@@ -7,7 +7,7 @@
 
 插件是通用的：不认识任何产品、预设或项目，只依赖 dsh 自己的包。它的作用范围就是它挂载的位置：放在某个预设的压缩组里顶替 dsh-compaction-basic，就只有这个预设的 agent 用改过的指令，其他预设不受影响。
 
-要求 **dsh 0.2.2-rc.1 及以上、0.3 以下**（`engines.dsh`：`>=0.2.2-rc.1 <0.3.0-0`），在 0.2.2-rc.1 与 0.2.2-rc.5 上测过。
+要求 **dsh 0.2.2-rc.1 及以上、0.4 以下**（`engines.dsh`：`>=0.2.2-rc.1 <0.4.0-0`），在 0.2.2-rc.1、0.2.2-rc.5 与 0.3.0-rc.3 上测过。
 
 ## 配置
 
@@ -18,7 +18,7 @@
 | `sectionTimeoutMs` | `5000` | 一次压缩里每个[附加段落](#附加段落)监听者的总耗时上限（含被再次询问的几次）。超时的监听者这个检查点不附它的段落。 |
 | 其他键 | | 原样交给 dsh-compaction-basic（`thresholdRatio`、`retainTokens`、`summarizationModel`、`auto` 等）。`instruction`、`mode`、`sectionTimeoutMs` 会先去掉，因为 basic 不接受未知键；其他未知键由 basic 自己报错、挂载失败，错误里写明是哪个键。 |
 
-一般用 `append`：保留 basic 的输出结构（各个 Markdown 小节与规则），再加上你的规则。用 `replace` 就由你负责整段指令，包括输出格式和「只输出检查点」这类规则。basic 照旧给结果套上检查点包装，体积检查与重试也照旧。
+一般用 `append`：保留 basic 的输出结构（各个 Markdown 小节与规则），再加上你的规则。注意 dsh 0.3 重写了 basic 的指令，不再规定固定的 Markdown 小节（「## Current Work」等）；追加的规则如果点名 0.2 的某个小节，在 0.3 上可能找不到它。用 `replace` 就由你负责整段指令，包括输出格式和「只输出检查点」这类规则。basic 照旧给结果套上检查点包装，体积检查与重试也照旧。
 
 ## 安装
 
@@ -124,7 +124,7 @@ basic 不把被压缩的范围传给 `summarize()`；它的输入是 `[系统提
 - 其他调用原样转发，传的是同一个 options 对象。`llm` 的其他成员（例如 `resolveModelInfo`）在调用时转发给真正的服务。
 - 代理是一个普通对象，不暴露任何 symbol 键。这样 cordis 会把它原样交给 basic，真正的 `llm` 始终经由本插件自己的 context 取到；外层非全局的 `llm/stream` 监听（例如 `dsh-session-checkpoint-policy`，它在压缩调用前把会话落盘）照样能看到这次调用，看到的是改写后的消息。如果代理被 cordis 重新绑定，这些监听会被悄悄跳过；全局监听不受影响。
 
-如果某次 `purpose: 'compaction'` 调用的最后一条不是预期的指令（比如 dsh 升级后改了措辞），这次调用原样转发，插件每次挂载只记一条警告。测试里有一条升级绊线：用**本机安装的** dsh-compaction-basic 实际跑一次，检查它的指令开头没变。
+插件按开头认 basic 的指令，每条 dsh 线一个（`DIRECTIVE_PREFIXES`：0.2 的「You are now acting as a compaction engine」、0.3 的「You are performing a CONTEXT CHECKPOINT COMPACTION」）。如果某次 `purpose: 'compaction'` 调用的最后一条不是其中之一（比如 dsh 升级后又改了措辞），这次调用原样转发，插件每次挂载只记一条警告。测试里有一条升级绊线：用**本机安装的** dsh-compaction-basic 实际跑一次，检查它的指令开头没变。
 
 ## 开发
 
